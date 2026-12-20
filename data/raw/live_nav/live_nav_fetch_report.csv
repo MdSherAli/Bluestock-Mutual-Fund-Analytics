@@ -1,0 +1,7 @@
+scheme_name,scheme_code,records,status,message
+HDFC_Top_100,125497,3230,SUCCESS,NAV history fetched and saved.
+SBI_Bluechip,119551,3373,SUCCESS,NAV history fetched and saved.
+ICICI_Bluechip,120503,3444,SUCCESS,NAV history fetched and saved.
+Nippon_Large_Cap,118632,3436,SUCCESS,NAV history fetched and saved.
+Axis_Bluechip,119092,3702,SUCCESS,NAV history fetched and saved.
+Kotak_Bluechip,120841,3439,SUCCESS,NAV history fetched and saved.
