@@ -2,10 +2,12 @@
 from pathlib import Path
 import sqlite3
 import pandas as pd
+from sqlalchemy import create_engine, event, text
 
 # ============================================================
 # BLUESTOCK MUTUAL FUND ANALYTICS PLATFORM
-# DAY 2 - DATABASE CREATION AND DATA LOADING
+# SQLALCHEMY DATABASE LOADER
+# Uses create_engine() and DataFrame.to_sql()
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,33 +23,38 @@ SCHEMA_PATH = SQL_DIR / "schema.sql"
 
 def read_csv(filename):
     path = DATA_DIR / filename
-
     if not path.exists():
         raise FileNotFoundError(f"Missing dataset: {path}")
-
     return pd.read_csv(path)
 
 
 def normalize_date(value):
-    """Convert dates and YYYY-MM monthly values to YYYY-MM-DD."""
     value = str(value).strip()
-
     if len(value) == 7:
         value += "-01"
-
     return pd.to_datetime(value, errors="raise").strftime("%Y-%m-%d")
 
 
-def main():
+def prepare_date_column(df, column):
+    df[column] = df[column].dropna().map(normalize_date)
+    return df
 
+
+def main():
     print("=" * 65)
-    print("BLUESTOCK SQLITE DATABASE CREATION")
+    print("BLUESTOCK SQLALCHEMY DATABASE LOADER")
     print("=" * 65)
 
     if not SCHEMA_PATH.exists():
         raise FileNotFoundError("schema.sql not found.")
 
-    # Read all datasets
+    if DB_PATH.exists():
+        raise FileExistsError(
+            f"Test database already exists: {DB_PATH}\n"
+            "Rename or remove this test database before running again."
+        )
+
+    # Read all ten processed datasets
     fund = read_csv("01_fund_master.csv")
     nav = read_csv("02_nav_history.csv")
     aum = read_csv("03_aum_by_fund_house.csv")
@@ -59,68 +66,57 @@ def main():
     portfolio = read_csv("09_portfolio_holdings.csv")
     benchmark = read_csv("10_benchmark_indices.csv")
 
-    connection = sqlite3.connect(DB_PATH)
+    # Create the schema first, preserving SQL constraints.
+    with sqlite3.connect(DB_PATH) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.executescript(
+            SCHEMA_PATH.read_text(encoding="utf-8")
+        )
+
+    # SQLAlchemy engine
+    engine = create_engine(f"sqlite:///{DB_PATH}")
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
     try:
-        connection.execute("PRAGMA foreign_keys = ON")
-
-        # Create database tables
-        schema = SCHEMA_PATH.read_text(encoding="utf-8")
-        connection.executescript(schema)
-
         # ----------------------------------------------------
         # 1. FUND HOUSE DIMENSION
         # ----------------------------------------------------
-
         fund_houses = sorted(fund["fund_house"].dropna().unique())
 
-        connection.executemany(
-            "INSERT INTO dim_fund_house (fund_house_id, fund_house) VALUES (?, ?)",
-            [(i + 1, name) for i, name in enumerate(fund_houses)]
-        )
+        house_df = pd.DataFrame({
+            "fund_house_id": range(1, len(fund_houses) + 1),
+            "fund_house": fund_houses
+        })
 
-        house_map = {
-            name: i + 1
-            for i, name in enumerate(fund_houses)
-        }
+        house_map = dict(zip(
+            house_df["fund_house"],
+            house_df["fund_house_id"]
+        ))
 
         # ----------------------------------------------------
         # 2. FUND DIMENSION
         # ----------------------------------------------------
+        fund_df = fund.copy()
+        fund_df["fund_house_id"] = fund_df["fund_house"].map(house_map)
 
-        fund_rows = []
+        fund_df = fund_df[[
+            "amfi_code", "fund_house_id", "scheme_name", "category",
+            "sub_category", "plan", "launch_date", "benchmark",
+            "expense_ratio_pct", "exit_load_pct", "min_sip_amount",
+            "min_lumpsum_amount", "fund_manager", "risk_category",
+            "sebi_category_code"
+        ]].copy()
 
-        for _, r in fund.iterrows():
-            fund_rows.append((
-                int(r["amfi_code"]),
-                house_map[r["fund_house"]],
-                r["scheme_name"],
-                r["category"],
-                r["sub_category"],
-                r["plan"],
-                r["launch_date"],
-                r["benchmark"],
-                r["expense_ratio_pct"],
-                r["exit_load_pct"],
-                int(r["min_sip_amount"]),
-                int(r["min_lumpsum_amount"]),
-                r["fund_manager"],
-                r["risk_category"],
-                r["sebi_category_code"]
-            ))
-
-        connection.executemany("""
-            INSERT INTO dim_fund VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            )
-        """, fund_rows)
+        fund_df["amfi_code"] = fund_df["amfi_code"].astype("int64")
 
         # ----------------------------------------------------
-        # 3. BUILD DATE DIMENSION
+        # 3. DATE DIMENSION
         # ----------------------------------------------------
-
-        all_dates = set()
-
         date_sources = [
             (nav, "date"),
             (aum, "date"),
@@ -132,45 +128,38 @@ def main():
             (folio, "month")
         ]
 
+        all_dates = set()
+
         for dataframe, column in date_sources:
-            for value in dataframe[column].dropna():
-                all_dates.add(normalize_date(value))
+            all_dates.update(
+                normalize_date(value)
+                for value in dataframe[column].dropna()
+            )
 
         date_rows = []
 
-        for date_string in sorted(all_dates):
-            dt = pd.Timestamp(date_string)
+        for value in sorted(all_dates):
+            dt = pd.Timestamp(value)
+            date_rows.append({
+                "date_key": value,
+                "year": dt.year,
+                "month": dt.month,
+                "day": dt.day,
+                "quarter": (dt.month - 1) // 3 + 1
+            })
 
-            date_rows.append((
-                date_string,
-                dt.year,
-                dt.month,
-                dt.day,
-                (dt.month - 1) // 3 + 1
-            ))
-
-        connection.executemany("""
-            INSERT INTO dim_date
-            (date_key, year, month, day, quarter)
-            VALUES (?, ?, ?, ?, ?)
-        """, date_rows)
+        date_df = pd.DataFrame(date_rows)
 
         # ----------------------------------------------------
         # 4. NAV FACT
         # ----------------------------------------------------
-
-        connection.executemany("""
-            INSERT INTO fact_nav (amfi_code, date_key, nav)
-            VALUES (?, ?, ?)
-        """, [
-            (int(r.amfi_code), normalize_date(r.date), float(r.nav))
-            for r in nav.itertuples(index=False)
-        ])
+        nav_df = nav[["amfi_code", "date", "nav"]].copy()
+        nav_df["date_key"] = nav_df["date"].map(normalize_date)
+        nav_df = nav_df[["amfi_code", "date_key", "nav"]]
 
         # ----------------------------------------------------
         # 5. PERFORMANCE FACT
         # ----------------------------------------------------
-
         performance_columns = [
             "amfi_code", "return_1yr_pct", "return_3yr_pct",
             "return_5yr_pct", "benchmark_3yr_pct", "alpha",
@@ -179,202 +168,173 @@ def main():
             "expense_ratio_pct", "morningstar_rating", "risk_grade"
         ]
 
-        connection.executemany("""
-            INSERT INTO fact_performance (
-                amfi_code, return_1yr_pct, return_3yr_pct,
-                return_5yr_pct, benchmark_3yr_pct, alpha,
-                beta, sharpe_ratio, sortino_ratio,
-                std_dev_ann_pct, max_drawdown_pct, aum_crore,
-                expense_ratio_pct, morningstar_rating, risk_grade
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [
-            tuple(None if pd.isna(v) else v for v in row)
-            for row in performance[performance_columns].itertuples(
-                index=False, name=None
-            )
-        ])
+        performance_df = performance[performance_columns].copy()
 
         # ----------------------------------------------------
         # 6. TRANSACTION FACT
         # ----------------------------------------------------
+        transaction_df = transactions.copy()
+        transaction_df["date_key"] = (
+            transaction_df["transaction_date"].map(normalize_date)
+        )
 
-        connection.executemany("""
-            INSERT INTO fact_transactions (
-                investor_id, date_key, amfi_code, transaction_type,
-                amount_inr, state, city, city_tier, age_group,
-                gender, annual_income_lakh, payment_mode, kyc_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [
-            (
-                r.investor_id,
-                normalize_date(r.transaction_date),
-                int(r.amfi_code),
-                r.transaction_type,
-                int(r.amount_inr),
-                r.state, r.city, r.city_tier, r.age_group,
-                r.gender, r.annual_income_lakh,
-                r.payment_mode, r.kyc_status
-            )
-            for r in transactions.itertuples(index=False)
-        ])
+        transaction_df = transaction_df[[
+            "investor_id", "date_key", "amfi_code",
+            "transaction_type", "amount_inr", "state", "city",
+            "city_tier", "age_group", "gender", "annual_income_lakh",
+            "payment_mode", "kyc_status"
+        ]]
 
         # ----------------------------------------------------
         # 7. PORTFOLIO FACT
         # ----------------------------------------------------
+        portfolio_df = portfolio.copy()
+        portfolio_df["date_key"] = (
+            portfolio_df["portfolio_date"].map(normalize_date)
+        )
 
-        connection.executemany("""
-            INSERT INTO fact_portfolio (
-                amfi_code, stock_symbol, stock_name, sector,
-                weight_pct, market_value_cr, current_price_inr, date_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, [
-            (
-                int(r.amfi_code), r.stock_symbol, r.stock_name,
-                r.sector, r.weight_pct, r.market_value_cr,
-                r.current_price_inr, normalize_date(r.portfolio_date)
-            )
-            for r in portfolio.itertuples(index=False)
-        ])
+        portfolio_df = portfolio_df[[
+            "amfi_code", "stock_symbol", "stock_name", "sector",
+            "weight_pct", "market_value_cr", "current_price_inr",
+            "date_key"
+        ]]
 
         # ----------------------------------------------------
         # 8. AUM FACT
         # ----------------------------------------------------
+        aum_df = aum.copy()
+        aum_df["date_key"] = aum_df["date"].map(normalize_date)
+        aum_df["fund_house_id"] = aum_df["fund_house"].map(house_map)
 
-        connection.executemany("""
-            INSERT INTO fact_aum (
-                date_key, fund_house_id, aum_lakh_crore,
-                aum_crore, num_schemes
-            ) VALUES (?, ?, ?, ?, ?)
-        """, [
-            (
-                normalize_date(r.date),
-                house_map[r.fund_house],
-                r.aum_lakh_crore,
-                r.aum_crore,
-                int(r.num_schemes)
-            )
-            for r in aum.itertuples(index=False)
-        ])
+        aum_df = aum_df[[
+            "date_key", "fund_house_id", "aum_lakh_crore",
+            "aum_crore", "num_schemes"
+        ]]
 
         # ----------------------------------------------------
         # 9. SIP FACT
         # ----------------------------------------------------
+        sip_df = sip.copy()
+        sip_df["month_key"] = sip_df["month"].map(normalize_date)
 
-        connection.executemany("""
-            INSERT INTO fact_sip (
-                month_key, sip_inflow_crore,
-                active_sip_accounts_crore,
-                new_sip_accounts_lakh,
-                sip_aum_lakh_crore, yoy_growth_pct
-            ) VALUES (?, ?, ?, ?, ?, ?)
-        """, [
-            (
-                normalize_date(r.month),
-                r.sip_inflow_crore,
-                r.active_sip_accounts_crore,
-                r.new_sip_accounts_lakh,
-                r.sip_aum_lakh_crore,
-                None if pd.isna(r.yoy_growth_pct) else r.yoy_growth_pct
-            )
-            for r in sip.itertuples(index=False)
-        ])
+        sip_df = sip_df[[
+            "month_key", "sip_inflow_crore",
+            "active_sip_accounts_crore", "new_sip_accounts_lakh",
+            "sip_aum_lakh_crore", "yoy_growth_pct"
+        ]]
 
         # ----------------------------------------------------
         # 10. CATEGORY INFLOWS FACT
         # ----------------------------------------------------
-
-        connection.executemany("""
-            INSERT INTO fact_category_inflows (
-                month_key, category, net_inflow_crore
-            ) VALUES (?, ?, ?)
-        """, [
-            (
-                normalize_date(r.month),
-                r.category,
-                r.net_inflow_crore
-            )
-            for r in category.itertuples(index=False)
-        ])
+        category_df = category.copy()
+        category_df["month_key"] = category_df["month"].map(normalize_date)
+        category_df = category_df[[
+            "month_key", "category", "net_inflow_crore"
+        ]]
 
         # ----------------------------------------------------
         # 11. FOLIO FACT
         # ----------------------------------------------------
-
-        connection.executemany("""
-            INSERT INTO fact_folio (
-                month_key, total_folios_crore,
-                equity_folios_crore, debt_folios_crore,
-                hybrid_folios_crore, others_folios_crore
-            ) VALUES (?, ?, ?, ?, ?, ?)
-        """, [
-            (
-                normalize_date(r.month),
-                r.total_folios_crore,
-                r.equity_folios_crore,
-                r.debt_folios_crore,
-                r.hybrid_folios_crore,
-                r.others_folios_crore
-            )
-            for r in folio.itertuples(index=False)
-        ])
+        folio_df = folio.copy()
+        folio_df["month_key"] = folio_df["month"].map(normalize_date)
+        folio_df = folio_df[[
+            "month_key", "total_folios_crore",
+            "equity_folios_crore", "debt_folios_crore",
+            "hybrid_folios_crore", "others_folios_crore"
+        ]]
 
         # ----------------------------------------------------
         # 12. BENCHMARK FACT
         # ----------------------------------------------------
-
-        connection.executemany("""
-            INSERT INTO fact_benchmark (
-                date_key, index_name, close_value
-            ) VALUES (?, ?, ?)
-        """, [
-            (
-                normalize_date(r.date),
-                r.index_name,
-                r.close_value
-            )
-            for r in benchmark.itertuples(index=False)
-        ])
-
-        connection.commit()
+        benchmark_df = benchmark.copy()
+        benchmark_df["date_key"] = (
+            benchmark_df["date"].map(normalize_date)
+        )
+        benchmark_df = benchmark_df[[
+            "date_key", "index_name", "close_value"
+        ]]
 
         # ----------------------------------------------------
-        # 13. VERIFY ALL TABLES
+        # LOAD TABLES USING PANDAS to_sql()
         # ----------------------------------------------------
+        tables = [
+            ("dim_fund_house", house_df),
+            ("dim_fund", fund_df),
+            ("dim_date", date_df),
+            ("fact_nav", nav_df),
+            ("fact_performance", performance_df),
+            ("fact_transactions", transaction_df),
+            ("fact_portfolio", portfolio_df),
+            ("fact_aum", aum_df),
+            ("fact_sip", sip_df),
+            ("fact_category_inflows", category_df),
+            ("fact_folio", folio_df),
+            ("fact_benchmark", benchmark_df)
+        ]
 
-        print("\nDATABASE TABLE VERIFICATION")
+        print("\nLOADING DATA WITH SQLALCHEMY + PANDAS")
+
+        with engine.begin() as connection:
+            for table_name, dataframe in tables:
+                dataframe.to_sql(
+                    name=table_name,
+                    con=connection,
+                    if_exists="append",
+                    index=False,
+                    chunksize=1000
+                )
+                print(
+                    f"{table_name:<28} "
+                    f"{len(dataframe):>10,} rows loaded"
+                )
+
+        # ----------------------------------------------------
+        # VERIFY DATABASE TABLES
+        # ----------------------------------------------------
+        print("\nDATABASE VERIFICATION")
         print("-" * 65)
-
-        tables = connection.execute("""
-            SELECT name
-            FROM sqlite_master
-            WHERE type = 'table'
-            AND name NOT LIKE 'sqlite_%'
-            ORDER BY name
-        """).fetchall()
 
         total_records = 0
 
-        for (table_name,) in tables:
-            count = connection.execute(
-                f'SELECT COUNT(*) FROM "{table_name}"'
-            ).fetchone()[0]
+        with engine.connect() as connection:
+            table_names = connection.execute(text("""
+                SELECT name
+                FROM sqlite_master
+                WHERE type='table'
+                AND name NOT LIKE 'sqlite_%'
+                ORDER BY name
+            """)).scalars().all()
 
-            total_records += count
-            print(f"{table_name:<28} {count:>10,} records")
+            for table_name in table_names:
+                count = connection.execute(
+                    text(f'SELECT COUNT(*) FROM "{table_name}"')
+                ).scalar_one()
+
+                total_records += count
+                print(f"{table_name:<28} {count:>10,} records")
+
+            integrity = connection.execute(
+                text("PRAGMA integrity_check")
+            ).scalar_one()
+
+            fk_errors = connection.execute(
+                text("PRAGMA foreign_key_check")
+            ).fetchall()
 
         print("-" * 65)
-        print("Tables created:", len(tables))
-        print("Total records loaded:", f"{total_records:,}")
+        print("Tables:", len(table_names))
+        print("Total records:", f"{total_records:,}")
+        print("Integrity:", integrity)
+        print("Foreign-key errors:", len(fk_errors))
         print("Database:", DB_PATH)
-        print("\nDATABASE CREATION COMPLETED SUCCESSFULLY")
 
-    except Exception as error:
-        connection.rollback()
-        print("\nDATABASE CREATION FAILED:", error)
-        raise
+        if integrity != "ok" or fk_errors:
+            raise RuntimeError("Database integrity verification failed.")
+
+        print("\nSQLALCHEMY DATABASE CREATION SUCCESSFUL")
 
     finally:
-        connection.close()
+        engine.dispose()
 
 
 if __name__ == "__main__":
