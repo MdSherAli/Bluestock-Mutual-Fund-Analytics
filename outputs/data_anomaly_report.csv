@@ -1,0 +1,8 @@
+dataset,issue
+04_monthly_sip_inflows.csv,Unusual new SIP accounts value: 46.0 in 2025-04-01 00:00:00
+07_scheme_performance.csv,High sharpe_ratio: 5.14 for AMFI code 101208
+07_scheme_performance.csv,High sharpe_ratio: 7.68 for AMFI code 120507
+07_scheme_performance.csv,High sharpe_ratio: 6.18 for AMFI code 120844
+07_scheme_performance.csv,High sortino_ratio: 8.76 for AMFI code 101208
+07_scheme_performance.csv,High sortino_ratio: 10.37 for AMFI code 120507
+07_scheme_performance.csv,High sortino_ratio: 9.7 for AMFI code 120844

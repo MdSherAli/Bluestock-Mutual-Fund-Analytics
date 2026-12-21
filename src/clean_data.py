@@ -1,12 +1,13 @@
 
 
+
 from pathlib import Path
 import pandas as pd
 import numpy as np
 
-# --------------------------------------------------
-# 1. PROJECT PATHS
-# --------------------------------------------------
+# ==========================================================
+# BLUESTOCK - DAY 2 DATA CLEANING AND VALIDATION
+# ==========================================================
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = PROJECT_DIR / "data" / "raw"
@@ -16,10 +17,6 @@ OUTPUT_DIR = PROJECT_DIR / "outputs"
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-
-# --------------------------------------------------
-# 2. DATE COLUMN CONFIGURATION
-# --------------------------------------------------
 
 DATE_COLUMNS = {
     "01_fund_master.csv": ["launch_date"],
@@ -34,11 +31,6 @@ DATE_COLUMNS = {
     "10_benchmark_indices.csv": ["date"]
 }
 
-
-# --------------------------------------------------
-# 3. SORTING CONFIGURATION
-# --------------------------------------------------
-
 SORT_COLUMNS = {
     "01_fund_master.csv": ["amfi_code"],
     "02_nav_history.csv": ["amfi_code", "date"],
@@ -51,14 +43,6 @@ SORT_COLUMNS = {
     "09_portfolio_holdings.csv": ["amfi_code", "portfolio_date"],
     "10_benchmark_indices.csv": ["index_name", "date"]
 }
-
-
-# --------------------------------------------------
-# 4. BUSINESS KEY CONFIGURATION
-# --------------------------------------------------
-
-# These keys are used to REPORT duplicate combinations.
-# They are not used to delete records.
 
 BUSINESS_KEYS = {
     "01_fund_master.csv": ["amfi_code"],
@@ -74,77 +58,59 @@ BUSINESS_KEYS = {
     "10_benchmark_indices.csv": ["index_name", "date"]
 }
 
+PERFORMANCE_NUMERIC_COLUMNS = [
+    "return_1yr_pct",
+    "return_3yr_pct",
+    "return_5yr_pct",
+    "benchmark_3yr_pct",
+    "alpha",
+    "beta",
+    "sharpe_ratio",
+    "sortino_ratio",
+    "std_dev_ann_pct",
+    "max_drawdown_pct",
+    "aum_crore",
+    "expense_ratio_pct",
+    "morningstar_rating"
+]
 
-# --------------------------------------------------
-# 5. INSPECT SUSPICIOUS VALUES
-# --------------------------------------------------
-
-def identify_anomalies(df, filename):
-
-    anomalies = []
-
-    if filename == "04_monthly_sip_inflows.csv":
-
-        if "new_sip_accounts_lakh" in df.columns:
-
-            unusual = df[df["new_sip_accounts_lakh"] > 20]
-
-            for _, row in unusual.iterrows():
-                anomalies.append(
-                    f"Unusual new SIP accounts value: "
-                    f"{row['new_sip_accounts_lakh']} "
-                    f"in {row['month']}"
-                )
-
-    if filename == "07_scheme_performance.csv":
-
-        for column, threshold in [
-            ("sharpe_ratio", 3),
-            ("sortino_ratio", 4)
-        ]:
-
-            if column in df.columns:
-
-                unusual = df[df[column] > threshold]
-
-                for _, row in unusual.iterrows():
-                    anomalies.append(
-                        f"High {column}: {row[column]} "
-                        f"for AMFI code {row['amfi_code']}"
-                    )
-
-    return anomalies
+validation_results = []
 
 
-# --------------------------------------------------
-# 6. CLEAN ONE DATASET
-# --------------------------------------------------
+def record_validation(dataset, check, issue_count, status):
+    validation_results.append({
+        "dataset": dataset,
+        "validation": check,
+        "issue_count": int(issue_count),
+        "status": status
+    })
+
 
 def clean_dataset(file_path):
 
+    filename = file_path.name
+
     print("\n" + "=" * 70)
-    print("PROCESSING:", file_path.name)
+    print("PROCESSING:", filename)
     print("=" * 70)
 
     df = pd.read_csv(file_path)
-
     original_rows = len(df)
 
-    # Remove leading and trailing spaces
+    # Trim text columns
     for column in df.select_dtypes(include="object").columns:
         df[column] = df[column].str.strip()
 
-    # Count missing values before cleaning
     missing_before = int(df.isna().sum().sum())
 
-    # Remove exact duplicate records only
+    # Remove exact duplicate rows only
     exact_duplicates = int(df.duplicated().sum())
     df = df.drop_duplicates().copy()
 
-    # Convert configured date columns
+    # Convert dates
     invalid_dates = 0
 
-    for column in DATE_COLUMNS.get(file_path.name, []):
+    for column in DATE_COLUMNS.get(filename, []):
 
         if column not in df.columns:
             continue
@@ -152,86 +118,229 @@ def clean_dataset(file_path):
         original_values = df[column].copy()
 
         if column == "month":
-
             converted = pd.to_datetime(
                 original_values,
                 format="%Y-%m",
                 errors="coerce"
             )
-
         else:
-
             converted = pd.to_datetime(
                 original_values,
                 errors="coerce"
             )
 
-        # Count only non-empty values that failed conversion
         invalid_dates += int(
             (original_values.notna() & converted.isna()).sum()
         )
 
         df[column] = converted
 
-    # Check numeric columns for infinite values
+    # Replace infinite numeric values with missing values
+    numeric_columns = df.select_dtypes(include="number").columns
     infinite_values = 0
 
-    numeric_columns = df.select_dtypes(include="number").columns
-
     for column in numeric_columns:
+        count = np.isinf(
+            df[column].to_numpy(dtype=float)
+        ).sum()
 
-        infinite_values += int(
-            np.isinf(df[column].to_numpy(dtype=float)).sum()
-        )
-
-        # Replace invalid infinite values with missing values
+        infinite_values += int(count)
         df[column] = df[column].replace(
             [np.inf, -np.inf], np.nan
         )
 
-    # Check duplicate business keys without deleting them
-    business_duplicates = 0
+    # ------------------------------------------------------
+    # NAV VALIDATION AND FORWARD FILL
+    # ------------------------------------------------------
 
-    key_columns = BUSINESS_KEYS.get(file_path.name, [])
+    if filename == "02_nav_history.csv":
+
+        df["date"] = pd.to_datetime(
+            df["date"], errors="coerce"
+        )
+
+        df["nav"] = pd.to_numeric(
+            df["nav"], errors="coerce"
+        )
+
+        df = df.sort_values(
+            ["amfi_code", "date"]
+        ).reset_index(drop=True)
+
+        missing_nav_before = int(df["nav"].isna().sum())
+
+        # Forward-fill only within each AMFI code.
+        df["nav"] = df.groupby(
+            "amfi_code"
+        )["nav"].ffill()
+
+        missing_nav_after = int(df["nav"].isna().sum())
+
+        nonpositive_nav = int(
+            (df["nav"].notna() & (df["nav"] <= 0)).sum()
+        )
+
+        record_validation(
+            filename,
+            "Missing NAV after forward-fill",
+            missing_nav_after,
+            "PASS" if missing_nav_after == 0 else "REVIEW"
+        )
+
+        record_validation(
+            filename,
+            "Zero or negative NAV",
+            nonpositive_nav,
+            "PASS" if nonpositive_nav == 0 else "REVIEW"
+        )
+
+        print("Missing NAV before fill:", missing_nav_before)
+        print("Missing NAV after fill:", missing_nav_after)
+        print("Non-positive NAV:", nonpositive_nav)
+
+    # ------------------------------------------------------
+    # TRANSACTION VALIDATION
+    # ------------------------------------------------------
+
+    if filename == "08_investor_transactions.csv":
+
+        allowed_types = [
+            "SIP", "Lumpsum", "Redemption"
+        ]
+
+        df["transaction_type"] = (
+            df["transaction_type"]
+            .astype("string")
+            .str.strip()
+            .str.lower()
+            .map({
+                "sip": "SIP",
+                "lumpsum": "Lumpsum",
+                "redemption": "Redemption"
+            })
+        )
+
+        df["amount_inr"] = pd.to_numeric(
+            df["amount_inr"], errors="coerce"
+        )
+
+        invalid_types = int(
+            (~df["transaction_type"].isin(allowed_types)).sum()
+        )
+
+        invalid_amounts = int(
+            (df["amount_inr"].isna() |
+             (df["amount_inr"] <= 0)).sum()
+        )
+
+        allowed_kyc = ["Verified", "Pending"]
+
+        df["kyc_status"] = (
+            df["kyc_status"].astype("string").str.strip().str.title()
+        )
+
+        invalid_kyc = int(
+            (~df["kyc_status"].isin(allowed_kyc)).sum()
+        )
+
+        record_validation(
+            filename, "Transaction types", invalid_types,
+            "PASS" if invalid_types == 0 else "REVIEW"
+        )
+
+        record_validation(
+            filename, "Positive transaction amounts", invalid_amounts,
+            "PASS" if invalid_amounts == 0 else "REVIEW"
+        )
+
+        record_validation(
+            filename, "KYC status values", invalid_kyc,
+            "PASS" if invalid_kyc == 0 else "REVIEW"
+        )
+
+        print("Invalid transaction types:", invalid_types)
+        print("Invalid transaction amounts:", invalid_amounts)
+        print("Invalid KYC statuses:", invalid_kyc)
+
+    # ------------------------------------------------------
+    # PERFORMANCE VALIDATION
+    # ------------------------------------------------------
+
+    if filename == "07_scheme_performance.csv":
+
+        for column in PERFORMANCE_NUMERIC_COLUMNS:
+
+            if column in df.columns:
+                df[column] = pd.to_numeric(
+                    df[column], errors="coerce"
+                )
+
+        return_columns = [
+            "return_1yr_pct",
+            "return_3yr_pct",
+            "return_5yr_pct",
+            "benchmark_3yr_pct"
+        ]
+
+        invalid_returns = sum(
+            int(df[column].isna().sum())
+            for column in return_columns
+            if column in df.columns
+        )
+
+        expense_outside_range = int(
+            (~df["expense_ratio_pct"].between(
+                0.1, 2.5, inclusive="both"
+            )).sum()
+        )
+
+        record_validation(
+            filename, "Numeric return values", invalid_returns,
+            "PASS" if invalid_returns == 0 else "REVIEW"
+        )
+
+        record_validation(
+            filename, "Expense ratio 0.1%-2.5%",
+            expense_outside_range,
+            "PASS" if expense_outside_range == 0 else "REVIEW"
+        )
+
+        print("Invalid return values:", invalid_returns)
+        print("Expense ratios outside range:", expense_outside_range)
+
+    # ------------------------------------------------------
+    # BUSINESS KEY DUPLICATE REPORT
+    # ------------------------------------------------------
+
+    key_columns = BUSINESS_KEYS.get(filename, [])
+    business_duplicates = 0
 
     if key_columns and all(
         column in df.columns for column in key_columns
     ):
-
         business_duplicates = int(
             df.duplicated(subset=key_columns).sum()
         )
 
-    # Check whether the data is already sorted
-    sort_columns = SORT_COLUMNS.get(file_path.name, [])
+    # ------------------------------------------------------
+    # SORT DATA
+    # ------------------------------------------------------
 
     sort_columns = [
-        column for column in sort_columns
+        column
+        for column in SORT_COLUMNS.get(filename, [])
         if column in df.columns
     ]
 
-    was_sorted = False
-
     if sort_columns:
-
-        sorted_check = df.sort_values(
-            by=sort_columns,
+        df = df.sort_values(
+            sort_columns,
             kind="mergesort",
             na_position="last"
         ).reset_index(drop=True)
 
-        was_sorted = df.reset_index(drop=True).equals(
-            sorted_check
-        )
-
-        # Sort the processed dataset
-        df = sorted_check
-
-    # Identify suspicious values without modifying them
-    anomaly_list = identify_anomalies(df, file_path.name)
-
-    # Save only to processed folder
-    output_file = PROCESSED_DIR / file_path.name
+    # Save processed CSV
+    output_file = PROCESSED_DIR / filename
 
     df.to_csv(
         output_file,
@@ -239,9 +348,8 @@ def clean_dataset(file_path):
         date_format="%Y-%m-%d"
     )
 
-    # Generate report
     report = {
-        "dataset": file_path.name,
+        "dataset": filename,
         "original_rows": original_rows,
         "cleaned_rows": len(df),
         "exact_duplicates_removed": exact_duplicates,
@@ -250,134 +358,62 @@ def clean_dataset(file_path):
         "missing_values_after": int(df.isna().sum().sum()),
         "invalid_dates": invalid_dates,
         "infinite_values_found": infinite_values,
-        "already_sorted_before_cleaning": was_sorted,
-        "sorted_after_cleaning": True,
-        "anomalies_flagged": len(anomaly_list),
         "status": "Completed"
     }
 
     print("Original rows:", original_rows)
-    print("Cleaned rows:", len(df))
+    print("Processed rows:", len(df))
     print("Exact duplicates removed:", exact_duplicates)
-    print("Business key duplicates:", business_duplicates)
-    print("Missing values:", report["missing_values_after"])
-    print("Invalid dates:", invalid_dates)
-    print("Infinite values:", infinite_values)
-    print("Already sorted:", was_sorted)
-    print("Sorted successfully:", True)
-    print("Anomalies flagged:", len(anomaly_list))
+    print("Business-key duplicates:", business_duplicates)
     print("Saved:", output_file)
 
-    for anomaly in anomaly_list:
-        print("REVIEW:", anomaly)
+    return report
 
-    return report, anomaly_list
-
-
-# --------------------------------------------------
-# 7. PROCESS ALL DATASETS
-# --------------------------------------------------
 
 def main():
 
     print("=" * 70)
-    print("BLUESTOCK - IMPROVED DATA CLEANING PIPELINE")
+    print("BLUESTOCK DAY 2 CLEANING PIPELINE")
     print("=" * 70)
-
-    if not RAW_DIR.exists():
-
-        print("ERROR: Raw data folder not found.")
-        return
 
     csv_files = sorted(RAW_DIR.glob("*.csv"))
 
-    if not csv_files:
-
-        print("ERROR: No CSV files found.")
-        return
-
     reports = []
-    all_anomalies = []
     failed_files = []
 
     for file_path in csv_files:
-
         try:
-
-            report, anomalies = clean_dataset(file_path)
-
-            reports.append(report)
-
-            for anomaly in anomalies:
-
-                all_anomalies.append({
-                    "dataset": file_path.name,
-                    "issue": anomaly
-                })
-
+            reports.append(clean_dataset(file_path))
         except Exception as error:
-
             failed_files.append(file_path.name)
+            print("ERROR:", file_path.name, error)
 
-            print(
-                "ERROR processing",
-                file_path.name,
-                ":",
-                error
-            )
-
-    # Save quality report
     if reports:
+        pd.DataFrame(reports).to_csv(
+            OUTPUT_DIR / "data_quality_report.csv",
+            index=False
+        )
 
-        report_df = pd.DataFrame(reports)
+    pd.DataFrame(validation_results).to_csv(
+        OUTPUT_DIR / "data_validation_report.csv",
+        index=False
+    )
 
-        report_path = OUTPUT_DIR / "data_quality_report.csv"
-
-        report_df.to_csv(report_path, index=False)
-
-        print("\nQUALITY REPORT SAVED:", report_path)
-
-    # Save anomaly report
-    anomaly_path = OUTPUT_DIR / "data_anomaly_report.csv"
-
-    if all_anomalies:
-
-        anomaly_df = pd.DataFrame(all_anomalies)
-
-        anomaly_df.to_csv(anomaly_path, index=False)
-
-    else:
-
-        pd.DataFrame(
-            columns=["dataset", "issue"]
-        ).to_csv(anomaly_path, index=False)
-
-    print("\nANOMALY REPORT SAVED:", anomaly_path)
-
-    # Final summary
     print("\n" + "=" * 70)
-    print("FINAL CLEANING SUMMARY")
+    print("FINAL SUMMARY")
     print("=" * 70)
-
-    print("Total CSV files found:", len(csv_files))
+    print("Datasets found:", len(csv_files))
     print("Successfully processed:", len(reports))
-    print("Failed files:", len(failed_files))
+    print("Failed datasets:", len(failed_files))
+    print("Validation report saved:")
+    print(OUTPUT_DIR / "data_validation_report.csv")
 
     if failed_files:
-        print("Files requiring attention:", failed_files)
-
-    print("\nOriginal raw datasets were not modified.")
-    print("Processed datasets saved separately.")
-
-    if failed_files:
-        print("\nPIPELINE FINISHED WITH ERRORS")
+        print("PIPELINE FINISHED WITH ERRORS")
+        print("Failed files:", failed_files)
     else:
-        print("\nDATA CLEANING PIPELINE FINISHED SUCCESSFULLY")
+        print("DATA CLEANING PIPELINE FINISHED SUCCESSFULLY")
 
-
-# --------------------------------------------------
-# 8. EXECUTION
-# --------------------------------------------------
 
 if __name__ == "__main__":
     main()

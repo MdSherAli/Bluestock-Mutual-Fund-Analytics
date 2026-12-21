@@ -1,0 +1,6 @@
+Bluestock Mutual Fund Analytics Platform
+
+GitHub Repository:
+https://github.com/MdSherAli/Bluestock-Mutual-Fund-Analytics
+
+Project: Bluestock Fintech Capstone Project

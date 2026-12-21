@@ -1,0 +1,11 @@
+dataset,original_rows,cleaned_rows,exact_duplicates_removed,business_key_duplicates,missing_values_before,missing_values_after,invalid_dates,infinite_values_found,status
+01_fund_master.csv,40,40,0,0,0,0,0,0,Completed
+02_nav_history.csv,46000,46000,0,0,0,0,0,0,Completed
+03_aum_by_fund_house.csv,90,90,0,0,0,0,0,0,Completed
+04_monthly_sip_inflows.csv,48,48,0,0,12,12,0,0,Completed
+05_category_inflows.csv,144,144,0,0,0,0,0,0,Completed
+06_industry_folio_count.csv,21,21,0,0,0,0,0,0,Completed
+07_scheme_performance.csv,40,40,0,0,0,0,0,0,Completed
+08_investor_transactions.csv,32778,32778,0,0,0,0,0,0,Completed
+09_portfolio_holdings.csv,322,322,0,0,0,0,0,0,Completed
+10_benchmark_indices.csv,8050,8050,0,0,0,0,0,0,Completed

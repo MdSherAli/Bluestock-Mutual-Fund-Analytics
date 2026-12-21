@@ -1,0 +1,8 @@
+dataset,validation,issue_count,status
+02_nav_history.csv,Missing NAV after forward-fill,0,PASS
+02_nav_history.csv,Zero or negative NAV,0,PASS
+07_scheme_performance.csv,Numeric return values,0,PASS
+07_scheme_performance.csv,Expense ratio 0.1%-2.5%,0,PASS
+08_investor_transactions.csv,Transaction types,0,PASS
+08_investor_transactions.csv,Positive transaction amounts,0,PASS
+08_investor_transactions.csv,KYC status values,0,PASS
