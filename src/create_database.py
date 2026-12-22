@@ -1,4 +1,4 @@
-
+﻿
 from pathlib import Path
 import sqlite3
 import pandas as pd
@@ -50,8 +50,8 @@ def main():
 
     if DB_PATH.exists():
         raise FileExistsError(
-            f"Test database already exists: {DB_PATH}\n"
-            "Rename or remove this test database before running again."
+            f"Database already exists: {DB_PATH}\n"
+            "Use the existing verified database or choose a new database path before running again."
         )
 
     # Read all ten processed datasets
@@ -339,3 +339,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
